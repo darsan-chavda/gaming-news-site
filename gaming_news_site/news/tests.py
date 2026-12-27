@@ -27,7 +27,7 @@ class HomeViewTest(TestCase):
         response = self.client.get(reverse('home'))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Elden Ring DLC Released")
-        self.assertContains(response, "Trending Now")
+        self.assertContains(response, "Most read")
 
     def test_home_search_view(self):
         response = self.client.get(reverse('home') + '?q=Elden')
@@ -63,7 +63,7 @@ class GameReviewsViewTest(TestCase):
     def test_review_detail_view(self):
         response = self.client.get(reverse('review_detail', kwargs={'slug': self.review.slug}))
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Gameplay & Mechanics")
+        self.assertContains(response, "Gameplay")
         self.assertContains(response, "Great story")
 
 
@@ -80,5 +80,5 @@ class UpcomingGameViewTest(TestCase):
         response = self.client.get(reverse('calendar'))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "GTA VI")
-        self.assertContains(response, "100 Days Left")
+        self.assertContains(response, "In 100 days")
         self.assertEqual(self.game.get_platform_list(), ["PS5", "Xbox Series X"])

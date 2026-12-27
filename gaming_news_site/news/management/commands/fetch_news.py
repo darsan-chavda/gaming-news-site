@@ -20,7 +20,8 @@ class Command(BaseCommand):
         headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}
         URL = f'https://newsapi.org/v2/everything?q={search_term}&sortBy=publishedAt&apiKey={API_KEY}'
         
-        response = requests.get(URL, headers=headers)
+        response = requests.get(URL, headers=headers, timeout=(3, 8))
+        response.raise_for_status()
         
         if response.status_code == 200:
             data = response.json()
@@ -35,7 +36,7 @@ class Command(BaseCommand):
                 if Article.objects.filter(url=item.get('url')).exists():
                     continue
                 
-                base_slug = slugify(title)[:200]
+                base_slug = slugify(title)[:200] or 'story'
                 slug = base_slug
                 counter = 1
                 while Article.objects.filter(slug=slug).exists():

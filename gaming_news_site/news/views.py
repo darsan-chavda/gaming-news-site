@@ -1,112 +1,116 @@
-from django.shortcuts import render, get_object_or_404, redirect
-from django.contrib.auth.decorators import login_required
-from django.db.models import Q
-from django.core.management import call_command
 import random
+from datetime import date
+
+from django.contrib import messages
+from django.contrib.auth.decorators import login_required
+from django.core.management import call_command
+from django.core.paginator import Paginator
+from django.db.models import F, Q
+from django.shortcuts import get_object_or_404, redirect, render
+from django.views.decorators.http import require_POST
+from requests import RequestException
+
+from .feed import TOPICS, decorate, stories, story_page, topic_filter
 from .models import Article, Comment, UpcomingGame, GameReview, BugReport
 
-# ... leave existing views untouched ...
 
 def about_and_support(request):
     if request.method == 'POST':
-        name = request.POST.get('name')
-        email = request.POST.get('email')
-        title = request.POST.get('title')
-        description = request.POST.get('description')
-        
-        if name and email and title and description:
-            BugReport.objects.create(
-                reporter_name=name,
-                email=email,
-                bug_title=title,
-                description=description
-            )
-            return render(request, 'news/about.html', {'success': True})
-            
+        fields = [request.POST.get(key, '').strip() for key in ('name', 'email', 'title', 'description')]
+        if all(fields):
+            name, email, title, description = fields
+            BugReport.objects.create(reporter_name=name, email=email, bug_title=title, description=description)
+            messages.success(request, 'Thanks, your report has been submitted.')
+            return redirect('about_support')
+        messages.error(request, 'Please fill in all fields.')
     return render(request, 'news/about.html')
 
-def home(request):
-    articles_queryset = Article.objects.all()
-    
-    # Check if user searched for something
-    query = request.GET.get('q')
-    if query:
-        articles_queryset = articles_queryset.filter(
-            Q(title__icontains=query) | Q(summary__icontains=query)
-        )
-        latest_news = articles_queryset[:10]
-    else:
-        # Get all articles and convert to a list
-        all_articles = list(articles_queryset)
-        # Randomly shuffle the list completely on every refresh (Ctrl + R)
-        random.shuffle(all_articles)
-        # Take the first 10 random articles
-        latest_news = all_articles[:10]
-        
-    trending_news = Article.objects.order_by('-view_count')[:5]
-    
-    context = {
-        'latest_news': latest_news,
-        'trending_news': trending_news
-    }
-    return render(request, 'news/home.html', context)
 
+def home(request):
+    query = request.GET.get('q', '').strip()
+    topic = request.GET.get('topic')
+    if topic not in TOPICS:
+        topic = None
+    popular = request.GET.get('sort') == 'popular' and not topic
+    feed = stories().defer('summary')
+    if query:
+        feed = feed.filter(Q(title__icontains=query) | Q(summary__icontains=query))
+    if topic:
+        feed = feed.filter(topic_filter(topic))
+    if popular:
+        feed = feed.order_by('-view_count', '-published_at', '-pk')
+    page = story_page(request, feed)
+    count = 0
+    if page.number == 1 and not (query or topic or popular):
+        count = min(3, max(0, len(page) - 1))
+    articles = page[count:]
+    others = []
+    if not (query or topic or popular):
+        # Keep unclassified imports available without letting them crowd out gaming news.
+        known = [item for item in articles if item.label != 'Uncategorized']
+        if known:
+            others = [item for item in articles if item.label == 'Uncategorized']
+            articles = known
+    return render(request, 'news/home.html', {
+        'page': page, 'featured': page[:count], 'articles': articles, 'others': others,
+        'topics': TOPICS, 'topic': topic, 'query': query, 'popular': popular,
+    })
+
+
+@require_POST
 def force_api_refresh(request):
-    """
-    Randomizes the search keyword sent to the API so that clicking 
-    Option B ALWAYS brings in completely different, fresh news articles.
-    """
-    gaming_keywords = ['playstation', 'xbox', 'nintendo', 'cyberpunk', 'gta6', 'esports', 'steam', 'pc-gaming']
-    chosen_keyword = random.choice(gaming_keywords)
-    
+    keywords = ['playstation', 'xbox', 'nintendo', 'cyberpunk', 'gta6', 'esports', 'steam', 'pc-gaming']
     try:
-        # Pass a random keyword to our command dynamically
-        call_command('fetch_news', keyword=chosen_keyword)
-    except Exception as e:
-        print(f"API Error during live refresh: {e}")
-        
+        call_command('fetch_news', keyword=random.choice(keywords))
+    except RequestException:
+        messages.error(request, 'The news service is unavailable. Try again later.')
     return redirect('home')
 
+
 def article_detail(request, slug):
-    article = get_object_or_404(Article, slug=slug)
-    article.view_count += 1
-    article.save()
-    
+    article = get_object_or_404(Article.objects.select_related('category'), slug=slug)
     if request.method == 'POST' and request.user.is_authenticated:
-        comment_text = request.POST.get('comment_text')
-        if comment_text:
-            Comment.objects.create(article=article, user=request.user, text=comment_text)
+        text = request.POST.get('comment_text', '').strip()
+        if text:
+            Comment.objects.create(article=article, user=request.user, text=text)
             return redirect('article_detail', slug=slug)
+    if request.method == 'GET':
+        Article.objects.filter(pk=article.pk).update(view_count=F('view_count') + 1)
+        article.view_count += 1
+    comments = article.comments.select_related('user').order_by('-created_at')
+    page = Paginator(comments, 25).get_page(request.GET.get('page'))
+    return render(request, 'news/article_detail.html', {
+        'article': decorate(article), 'page': page,
+        'is_bookmarked': request.user.is_authenticated and article.bookmarks.filter(pk=request.user.pk).exists(),
+    })
 
-    comments = article.comments.order_by('-created_at')
-    is_bookmarked = article.bookmarks.filter(id=request.user.id).exists() if request.user.is_authenticated else False
-
-    context = {
-        'article': article,
-        'comments': comments,
-        'is_bookmarked': is_bookmarked
-    }
-    return render(request, 'news/article_detail.html', context)
 
 @login_required
+@require_POST
 def toggle_bookmark(request, slug):
     article = get_object_or_404(Article, slug=slug)
-    if article.bookmarks.filter(id=request.user.id).exists():
+    if article.bookmarks.filter(pk=request.user.pk).exists():
         article.bookmarks.remove(request.user)
     else:
         article.bookmarks.add(request.user)
     return redirect('article_detail', slug=slug)
 
+
 def calendar_view(request):
-    from datetime import date
-    upcoming_games = UpcomingGame.objects.filter(release_date__gte=date.today()).order_by('release_date')
-    for game in upcoming_games:
-        game.days_remaining = (game.release_date - date.today()).days
-    return render(request, 'news/calendar.html', {'games': upcoming_games})
+    today = date.today()
+    games = UpcomingGame.objects.filter(release_date__gte=today).order_by('release_date', 'pk')
+    page = Paginator(games, 20).get_page(request.GET.get('page'))
+    for game in page:
+        game.days_remaining = (game.release_date - today).days
+    return render(request, 'news/calendar.html', {'page': page})
+
 
 def review_list(request):
-    reviews = GameReview.objects.order_by('-created_at')
-    return render(request, 'news/review_list.html', {'reviews': reviews})
+    reviews = GameReview.objects.only('game_name', 'slug', 'rating', 'cover_image_url', 'summary').order_by('-created_at')
+    return render(request, 'news/review_list.html', {
+        'page': Paginator(reviews, 12).get_page(request.GET.get('page'))
+    })
+
 
 def review_detail(request, slug):
     review = get_object_or_404(GameReview, slug=slug)

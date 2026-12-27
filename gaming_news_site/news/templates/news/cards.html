@@ -1,0 +1,13 @@
+<div class="grid">
+{% for item in articles %}
+<a class="card" href="{% url 'article_detail' item.slug %}">
+  <div class="cover">{% if item.art %}<img loading="lazy" decoding="async" src="{{ item.art }}" alt="">{% endif %}<strong>{{ item.label }}</strong></div>
+  <div class="copy">
+    <div class="meta">{{ item.published_at|date:"M j, Y" }} <i></i> {{ item.view_count }} view{{ item.view_count|pluralize }}</div>
+    <h3>{{ item.title }}</h3>
+  </div>
+</a>
+{% empty %}
+<p class="empty">{{ empty_message|default:"No stories found." }} <a href="{% url 'home' %}">Browse all news →</a></p>
+{% endfor %}
+</div>
